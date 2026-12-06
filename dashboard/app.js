@@ -70,15 +70,15 @@
     R.rows.forEach(function (r) { seen[r.rank] = 1; });
     var ranksOk = true;
     for (var i = 1; i <= R.rows.length; i++) if (!seen[i]) ranksOk = false;
-    // v5: rank is the expected-value rank — the badge also verifies the
-    // EV order, not just that the rank numbers exist.
+    // v6: rank is the implied-value rank — the badge also verifies the
+    // implied order, not just that the rank numbers exist.
     var byRank = R.rows.slice().sort(function (a, b) { return a.rank - b.rank; });
     var evOk = true;
-    for (var i = 1; i < byRank.length; i++) if (byRank[i].expected_value_usd > byRank[i - 1].expected_value_usd) evOk = false;
+    for (var i = 1; i < byRank.length; i++) if (byRank[i].implied_value_usd > byRank[i - 1].implied_value_usd) evOk = false;
     var sealOk = seal === R.stats.seal;
     var ok = ledgerOk && ranksOk && sealOk && evOk;
     return '<span class="seal' + (ok ? ' ok' : ' bad') + '">board check: seal ' + seal + (sealOk ? ' ✓' : ' ✗ expected ' + esc(R.stats.seal)) +
-      ' · ' + R.rows.length + '/' + l.candidates + ' EV ranks' + (ranksOk && evOk ? ' ✓' : ' ✗') +
+      ' · ' + R.rows.length + '/' + l.candidates + ' implied ranks' + (ranksOk && evOk ? ' ✓' : ' ✗') +
       ' · ' + l.total + '/' + l.total + ' protocols accounted' + (ledgerOk ? ' ✓' : ' ✗') + '</span>';
   }
 
@@ -114,7 +114,7 @@
       '<div class="stat"><div class="k">Launch odds · fitted or base rate</div><div class="v">Brier ' + e.odds_brier_model.toFixed(3) + '</div><div class="s">' + oddsSub + '</div></div>' +
       '<div class="stat"><div class="k">House watchlist covered</div><div class="v">' + s.watchlist + ' / ' + s.watchlist + '</div><div class="s">every watchlist protocol, ranked in</div></div>' +
       '</div>' +
-      '<div class="method"><b>The model:</b> log(market cap) <span class="fx">= ' + s.fit_a.toFixed(3) + ' + ' + s.fit_b.toFixed(3) + ' · log(TVL)</span>, OLS-fitted on ' + s.fit_n_comps + ' live-token comps in this snapshot — every input is a figure from the snapshot itself; open any protocol to see its arithmetic. Each row also carries <b>launch odds</b> (a fitted per-protocol logistic — log TVL, age since listing, and category — see Tested blind) and an <b>expected value</b> = implied × odds. <b>Expected value is the board’s default sort</b>: what a launch would be worth if it happens, weighted by how likely this protocol is to launch. Big-but-unlikely gives ground to likely. <a href="#methodology">Full methodology below</a>.</div>'
+      '<div class="method"><b>The model:</b> log(market cap) <span class="fx">= ' + s.fit_a.toFixed(3) + ' + ' + s.fit_b.toFixed(3) + ' · log(TVL)</span>, OLS-fitted on ' + s.fit_n_comps + ' live-token comps in this snapshot — every input is a figure from the snapshot itself; open any protocol to see its arithmetic. Each row also carries <b>launch odds</b> (a fitted per-protocol logistic — log TVL, age since listing, and category — see Tested blind) and an <b>expected value</b> = implied × odds: what a launch would be worth if it happens, weighted by how likely this protocol is to launch. <b>The board is ranked by implied value</b> — use the sort control to reorder by expected value, odds, or TVL. <a href="#methodology">Full methodology below</a>.</div>'
     );
   }
 
@@ -167,7 +167,7 @@
     var wl = q.wl === '1';
     var verdict = q.verdict || '';
     var query = (q.q || '').toLowerCase();
-    var sort = q.sort || 'ev';
+    var sort = q.sort || 'rank';
 
     var rows = R.rows.filter(function (r) {
       if (cat && r.category !== cat) return false;
@@ -195,7 +195,7 @@
     var chainOpts = '<option value="">All chains</option>' + chains().map(function (c) {
       return '<option' + (c === chain ? ' selected' : '') + '>' + esc(c) + '</option>';
     }).join('');
-    var sortOpts = [['rank', 'Sort: expected value'], ['implied', 'Sort: implied value'], ['odds', 'Sort: launch odds'], ['tvl', 'Sort: TVL'], ['change', 'Sort: 7-day change'], ['net', 'Sort: net/hour'], ['name', 'Sort: name']].map(function (o) {
+    var sortOpts = [['rank', 'Sort: board rank'], ['ev', 'Sort: expected value'], ['implied', 'Sort: implied value'], ['odds', 'Sort: launch odds'], ['tvl', 'Sort: TVL'], ['change', 'Sort: 7-day change'], ['net', 'Sort: net/hour'], ['name', 'Sort: name']].map(function (o) {
       return '<option value="' + o[0] + '"' + (o[0] === sort ? ' selected' : '') + '>' + o[1] + '</option>';
     }).join('');
 
@@ -267,13 +267,13 @@
     }).join('');
     return '<section class="block" id="methodology"><h2>How this board is built</h2>' +
       '<p><b>The universe.</b> The snapshot holds ' + R.stats.protocols + ' protocols at $5M TVL or more. ' + R.stats.tokenized + ' already record a token and are set aside — this radar is only about the ones still to come. Of the ' + R.stats.tokenless + ' that record no token, ' + R.stats.excluded + ' are removed as wrapped, staked, bridged or versioned products of something that already trades: their launch already happened under another name. The remaining <b>' + R.stats.candidates + ' protocols are the board</b>, and every one of the snapshot’s ' + R.stats.watchlist + ' watchlist protocols is among them. “Records no token” is DefiLlama’s record, not a guarantee — a protocol may have a token its record does not carry.</p>' +
-      '<p><b>The fitted curve.</b> For the ' + R.stats.fit_n_comps + ' live-token comps in this snapshot — protocols whose token already trades, with a market cap and TVL above zero, outside the bridge / exchange / liquid-staking categories — the board fits log(market cap) = ' + R.stats.fit_a.toFixed(3) + ' + ' + R.stats.fit_b.toFixed(3) + ' · log(TVL) by OLS, written by hand. Because the slope is below 1, the implied multiple falls as TVL grows, so billion-dollar protocols are already priced lower without a separate dampener. A category intercept (shrunk, k=3) was fitted and is shown on each protocol’s page, but it is <b>not applied</b>: it failed the blind tests below, so the model is the global curve alone. Because the value is a monotone curve of TVL alone, the implied-value order is the TVL order — but the board is ranked by expected value (implied × odds), so the board order is not the TVL order: 200 bootstrap refits of the curve and the odds model together reorder most rows — ' + wideRanks + ' of ' + R.rows.length + ' rows have a P10–P90 rank range wider than a single rank — so the uncertainty lives in the value band and in the order.</p>' +
+      '<p><b>The fitted curve.</b> For the ' + R.stats.fit_n_comps + ' live-token comps in this snapshot — protocols whose token already trades, with a market cap and TVL above zero, outside the bridge / exchange / liquid-staking categories — the board fits log(market cap) = ' + R.stats.fit_a.toFixed(3) + ' + ' + R.stats.fit_b.toFixed(3) + ' · log(TVL) by OLS, written by hand. Because the slope is below 1, the implied multiple falls as TVL grows, so billion-dollar protocols are already priced lower without a separate dampener. A category intercept (shrunk, k=3) was fitted and is shown on each protocol’s page, but it is <b>not applied</b>: it failed the blind tests below, so the model is the global curve alone. Because the value is a monotone curve of TVL alone, the implied-value order is the TVL order — and the board is ranked by implied value, so the board order is the TVL order: 200 bootstrap refits of the curve never reorder a row — ' + wideRanks + ' of ' + R.rows.length + ' rows have a P10–P90 rank range wider than a single rank — so the uncertainty lives in the value band, not the order.</p>' +
       '<h3 id="tested-blind">Tested blind — every term, before any verdict</h3>' +
       '<p>Each candidate term was tested on top of the fitted curve and kept only if it improved the leave-one-out miss <b>and</b> both walk-forward folds. Miss = median of max(prediction/actual, actual/prediction).</p>' +
       '<table class="mult"><thead><tr><th>Variant</th><th class="num">Leave-one-out</th><th class="num">Walk-forward 2023</th><th class="num">Walk-forward 2024</th><th class="num">Rank corr</th><th>Verdict</th></tr></thead><tbody>' + abl + '</tbody></table>' +
       '<p><b>Is the printed range honest?</b> The P25–P75 band (' + e.value_ratio_p25 + '×–' + e.value_ratio_p75 + '×) and the P10–P90 band (' + e.value_ratio_p10 + '×–' + e.value_ratio_p90 + '×) come from the leave-one-out residuals. On those same residuals they hold ' + Math.round(cal.p50_loo * 100) + '% / ' + Math.round(cal.p80_loo * 100) + '% — near the nominal 50% / 80% by construction. The real test is the walk-forward set: ' + Math.round(cal.p50_wf * 100) + '% / ' + Math.round(cal.p80_wf * 100) + '% of walk-forward caps land inside the bands.</p>' +
       '<p><b>What did not survive.</b> ' + esc(e.honesty) + ' A control term (seeded noise, ±0.5 in log space) was also run: it made every test worse, as it must.</p>' +
-      '<p><b>Launch odds.</b> Fitted per protocol, not a prophecy: a logistic regression on log TVL, age since listing, and one-hot category dummies, fitted on the ' + e.odds_tested + ' independent protocols in this snapshot. It beat the category base rate on all three blind tests (two-half Brier ' + e.odds_brier_model.toFixed(3) + ' vs ' + e.odds_brier_base.toFixed(3) + ', 5-fold CV ' + e.odds_cv_model.toFixed(3) + ' vs ' + e.odds_cv_base.toFixed(3) + ', decile calibration ' + e.odds_cal_mean_abs.toFixed(3) + ' vs ' + e.odds_cal_base_mean_abs.toFixed(3) + '). <b>Expected value</b> = implied value × fitted odds: what a launch is worth, weighted by how likely this protocol is to launch. The board is sorted by it by default.</p>' +
+      '<p><b>Launch odds.</b> Fitted per protocol, not a prophecy: a logistic regression on log TVL, age since listing, and one-hot category dummies, fitted on the ' + e.odds_tested + ' independent protocols in this snapshot. It beat the category base rate on all three blind tests (two-half Brier ' + e.odds_brier_model.toFixed(3) + ' vs ' + e.odds_brier_base.toFixed(3) + ', 5-fold CV ' + e.odds_cv_model.toFixed(3) + ' vs ' + e.odds_cv_base.toFixed(3) + ', decile calibration ' + e.odds_cal_mean_abs.toFixed(3) + ' vs ' + e.odds_cal_base_mean_abs.toFixed(3) + '). <b>Expected value</b> = implied value × fitted odds: what a launch is worth, weighted by how likely this protocol is to launch. The board is ranked by implied value; reorder it by expected value with the sort control above.</p>' +
       '<h3>Tested blind — the odds ladder</h3>' +
       '<p>Three fitted per-protocol models were tested against the base rate on the same evaluation as the value model (two slug-hash halves, ' + e.odds_tested + ' protocols), plus 5-fold cross-validation and decile calibration. A fitted model is used only if it beats the base rate on all three. Features come only from the snapshot: log TVL, age since listing (median-imputed when missing — 96 of ' + e.odds_tested + '), log(1 + chain count), and 7-day TVL change clamped to ±50 points (median-imputed when missing — 4 of ' + e.odds_tested + '; one +4448% outlier in the raw column). A survival clock was not tried: it needs the token’s launch date, which the snapshot does not carry.</p>' +
       '<table class="mult"><thead><tr><th>Variant</th><th class="num">Two-half Brier</th><th class="num">5-fold CV Brier</th><th class="num">Decile calib. (mean |pred − actual|)</th><th>Verdict</th></tr></thead><tbody>' + oddsLadder + '</tbody></table>' +

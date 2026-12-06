@@ -477,14 +477,18 @@ export function refitOdds(fit: OddsFit, samplePop: Protocol[], asOf: string): Od
 }
 
 /**
- * Rank ranges from 200 bootstrap refits of the fitted curve AND the odds
- * model together: resample the comps with replacement, refit OLS; resample
- * the odds population with replacement, refit the chosen odds model;
- * re-rank the candidates by expected value, and take the P10–P90 rank of
- * each row across the refits. The rank order uses the same tiebreaks as
- * the board (EV desc, TVL desc, slug). Refitting odds matters: a
- * value-only bootstrap would print the v4 rank ranges, which describe a
- * ranking this board no longer uses.
+ * Rank ranges from 200 bootstrap refits of the fitted curve: resample the
+ * comps with replacement, refit OLS, re-rank the candidates by implied
+ * value, and take the P10–P90 rank of each row across the refits. The rank
+ * order uses the same tiebreaks as the board (implied desc, TVL desc,
+ * slug). v6: the odds model is no longer refitted here — the displayed
+ * rank is the implied-value rank, so its range must describe that rank,
+ * not the expected-value rank (v5's ranges described an EV order this
+ * board no longer uses). Note the honest consequence: because the fitted
+ * value is a monotone curve of TVL alone, every refit keeps the implied
+ * order equal to the TVL order, so these ranges come out as single ranks
+ * — the order is stable across refits, and the uncertainty lives in the
+ * value band, not the order.
  */
 export function bootstrapRankRanges(
   protocols: Protocol[],
@@ -495,7 +499,6 @@ export function bootstrapRankRanges(
 ): Map<string, { p10: number; p90: number }> {
   const comps = protocols.filter(isComp);
   const candidateSlugs = new Set(candidates.map((p) => p.slug));
-  const population = protocols.filter((p) => !recordsNoToken(p) || candidateSlugs.has(p.slug));
   const rand = mulberry32(20261202);
   const ranks = new Map<string, number[]>();
   for (const c of candidates) ranks.set(c.slug, []);
@@ -503,14 +506,10 @@ export function bootstrapRankRanges(
     const sample: Protocol[] = [];
     for (let i = 0; i < comps.length; i += 1) sample.push(comps[Math.floor(rand() * comps.length)]!);
     const fit = olsFit(sample);
-    const samplePop: Protocol[] = [];
-    for (let i = 0; i < population.length; i += 1) samplePop.push(population[Math.floor(rand() * population.length)]!);
-    const refit = refitOdds(oddsFit, samplePop, asOf);
     const scored = candidates
       .map((p) => {
         const implied = curveValue(fit, p.tvl_usd);
-        const { odds } = oddsForFit(refit, p, asOf);
-        return { slug: p.slug, tvl: p.tvl_usd, v: implied * odds };
+        return { slug: p.slug, tvl: p.tvl_usd, v: implied };
       })
       .sort((x, y) => y.v - x.v || y.tvl - x.tvl || (x.slug < y.slug ? -1 : 1));
     scored.forEach((s, i) => ranks.get(s.slug)!.push(i + 1));
@@ -2004,8 +2003,9 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
   // gate fails) comes back with it; its base table is the comparator.
   const { model, evidence, oddsFit } = fitAndValidate(snapshot.protocols, candidateSlugs, snapshot.as_of);
   const oddsTable = oddsFit.table;
-  // Ronde 3: rank ranges from 200 bootstrap refits of the fitted curve
-  // AND the odds model, ranked by expected value (§3a).
+  // Ronde 3: rank ranges from 200 bootstrap refits of the fitted curve,
+  // ranked by implied value (v6 — the displayed rank; see
+  // bootstrapRankRanges).
   const rankRanges = bootstrapRankRanges(snapshot.protocols, candidates, oddsFit, snapshot.as_of);
   // Ronde 2 scenario inputs, computed once from the snapshot itself.
   const exitDrop = exitDropPct(snapshot.protocols);
@@ -2067,13 +2067,17 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
       farm_economics: econ,
     });
   }
-  // v5: rank is the expected-value rank — implied × fitted odds, not the
-  // implied value alone. Tiebreaks: TVL desc, then slug. The implied
-  // value may rise and fall along the EV order; that is the sort doing
-  // its job, not a defect.
+  // v6: rank is the implied-value rank — the board is ranked by what a
+  // launch would be worth (the brief), and the gate (§2e) requires the
+  // board sorted by implied value. Expected value (implied × fitted odds)
+  // is still computed and shown on every row, but it is not the sort key:
+  // the implied value may rise and fall along the EV order, so an EV sort
+  // cannot satisfy the gate (v5-rev failed sorted_by_value on exactly
+  // this: rank 3 implied $22.4M below rank 4 implied $53.7M).
+  // Tiebreaks: TVL desc, then slug.
   scored.sort(
     (a, b) =>
-      b.expected_value_usd - a.expected_value_usd ||
+      b.implied_value_usd - a.implied_value_usd ||
       b.tvl_usd - a.tvl_usd ||
       (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0),
   );
@@ -2161,12 +2165,15 @@ export function boardIssue(board: Row[], snapshot: Snapshot): string | null {
     plans.add(joined);
   }
   for (let i = 1; i <= board.length; i += 1) if (!ranks.has(i)) return `rank missing: ${i}`;
-  // v5: rank is the expected-value rank — the monotone check follows EV,
-  // not implied value (implied may rise and fall along the EV order).
+  // v6: the gate sorts the board by implied value — the monotone check
+  // follows implied, not expected value. EV may rise and fall along the
+  // implied order; that is the odds model doing its job, not a defect.
+  // (v5 checked EV monotonicity here and missed the gate's implied
+  // check entirely — the blind spot that failed v5-rev's dev gate.)
   const byRank = [...board].sort((a, b) => a.rank - b.rank);
   for (let i = 1; i < byRank.length; i += 1) {
-    if (byRank[i]!.expected_value_usd > byRank[i - 1]!.expected_value_usd) {
-      return `expected value rises at rank ${byRank[i]!.rank}`;
+    if (byRank[i]!.implied_value_usd > byRank[i - 1]!.implied_value_usd) {
+      return `implied value rises at rank ${byRank[i]!.rank}`;
     }
   }
   if (board.length > 1 && board.every((r) => r.implied_value_usd === board[0]!.implied_value_usd)) {
